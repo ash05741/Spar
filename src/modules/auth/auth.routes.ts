@@ -4,6 +4,7 @@ import jwt from "jsonwebtoken";
 import { User } from "../users/user.model.js";
 import { env } from "../../config/env.js";
 import { signupSchema, loginSchema } from "./auth.validation.js";
+import { requireAuth, type AuthRequest } from "./auth.middleware.js";
 
 const router = Router();
 
@@ -81,6 +82,15 @@ router.post("/login", async (req, res) => {
             watcherTier: user.watcherTier,
         },
     });
+});
+
+router.get("/me", requireAuth, async (req: AuthRequest, res) => {
+    const user = await User.findById(req.user!.userId);
+    if (!user) {
+        res.status(404).json({ error: "User not found" });
+        return;
+    }
+    res.json({ user });
 });
 
 export default router;

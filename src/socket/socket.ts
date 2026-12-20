@@ -2,6 +2,7 @@ import type { Server as HttpServer } from "http";
 import { Server, type Socket } from "socket.io";
 import jwt from "jsonwebtoken";
 import { env } from "../config/env.js";
+import { registerRadarHandlers } from "../modules/radar/radar.socket.js";
 
 export interface AuthedSocket extends Socket {
     data: {
@@ -41,6 +42,8 @@ export function initSocket(httpServer: HttpServer) {
         // Join personal room (for challenges) and city room (for radar)
         socket.join(`user:${userId}`);
         socket.join(`city:${city}`);
+
+        registerRadarHandlers(io, socket);
 
         console.log(`Socket connected: ${userId} (${city})`);
 

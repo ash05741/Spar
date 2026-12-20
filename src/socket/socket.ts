@@ -4,6 +4,7 @@ import jwt from "jsonwebtoken";
 import { env } from "../config/env.js";
 import { registerRadarHandlers } from "../modules/radar/radar.socket.js";
 import { registerMatchHandlers } from "../modules/matches/match.socket.js";
+import { registerWatcherHandlers } from "../modules/watchers/watcher.socket.js";
 
 export interface AuthedSocket extends Socket {
     data: {
@@ -46,6 +47,7 @@ export function initSocket(httpServer: HttpServer) {
 
         registerRadarHandlers(io, socket);
         registerMatchHandlers(io, socket);
+        registerWatcherHandlers(io, socket);
 
         console.log(`Socket connected: ${userId} (${city})`);
 

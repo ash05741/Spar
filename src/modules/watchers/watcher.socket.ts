@@ -2,6 +2,8 @@ import type { Server } from "socket.io";
 import type { AuthedSocket } from "../../socket/socket.js";
 import { User } from "../users/user.model.js";
 import { Match } from "../matches/match.model.js";
+import { MatchOutcome } from "../matches/match.model.js";
+import { applyMatchResult } from "./progression.service.js";
 
 export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
     const { userId, city } = socket.data;
@@ -108,6 +110,43 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             io.to(`user:${match.fighterA}`).emit("match:live", { matchId: match.id });
             io.to(`user:${match.fighterB}`).emit("match:live", { matchId: match.id });
             socket.emit("match:live", { matchId: match.id });
+        }
+    );
+
+    socket.on(
+        "watcher:submit_result",
+        async ({ matchId, outcome }: { matchId: string; outcome: MatchOutcome }) => {
+            const validOutcomes: MatchOutcome[] = [
+                "FIGHTER_A_WIN",
+                "FIGHTER_B_WIN",
+                "DRAW",
+                "NO_CONTEST",
+            ];
+            if (!validOutcomes.includes(outcome)) return;
+
+            const match = await Match.findOne({
+                _id: matchId,
+                watcher: userId,
+                status: "LIVE",
+            });
+
+            if (!match) return;
+
+            match.outcome = outcome;
+            match.status = "COMPLETED";
+            await match.save();
+
+            await applyMatchResult(
+                match.fighterA.toString(),
+                match.fighterB.toString(),
+                userId,
+                outcome
+            );
+
+            const payload = { matchId: match.id, outcome };
+            io.to(`user:${match.fighterA}`).emit("match:completed", payload);
+            io.to(`user:${match.fighterB}`).emit("match:completed", payload);
+            socket.emit("match:completed", payload);
         }
     );
 }

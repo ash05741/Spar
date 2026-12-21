@@ -1,4 +1,7 @@
 import { fuzzCoordinates } from "../../core/privacy/fuzzer.js";
+import { getDistanceKm } from "../../core/geo/distance.js";
+
+export const DEFAULT_RADAR_RADIUS_KM = 10;
 
 export interface ActiveFighter {
     userId: string;
@@ -16,42 +19,89 @@ export interface ActiveFighter {
     fuzzedCoords: { lat: number; lng: number };
 }
 
-// Map<city, Map<userId, ActiveFighter>>
-const cityRadar = new Map<string, Map<string, ActiveFighter>>();
+export interface NearbyFighter extends Omit<ActiveFighter, "exactCoords"> {
+    distanceKm: number;
+}
+
+// Single global GPS radar map: Map<userId, ActiveFighter>
+const globalRadar = new Map<string, ActiveFighter>();
 
 export function upsertFighterOnRadar(
     fighter: Omit<ActiveFighter, "fuzzedCoords">
 ) {
-    if (!cityRadar.has(fighter.city)) {
-        cityRadar.set(fighter.city, new Map());
-    }
+    const existing = globalRadar.get(fighter.userId);
+    // Keep stable fuzz offset when stationary; re-fuzz if player moves > 350m
+    const movedFar =
+        !existing ||
+        getDistanceKm(
+            existing.exactCoords.lat,
+            existing.exactCoords.lng,
+            fighter.exactCoords.lat,
+            fighter.exactCoords.lng
+        ) > 0.35;
 
-    const fuzzedCoords = fuzzCoordinates(
-        fighter.exactCoords.lat,
-        fighter.exactCoords.lng
-    );
+    const fuzzedCoords = movedFar
+        ? fuzzCoordinates(fighter.exactCoords.lat, fighter.exactCoords.lng)
+        : existing.fuzzedCoords;
 
-    cityRadar.get(fighter.city)!.set(fighter.userId, {
+    globalRadar.set(fighter.userId, {
         ...fighter,
         fuzzedCoords,
     });
 }
 
-export function removeFighterFromRadar(city: string, userId: string) {
-    cityRadar.get(city)?.delete(userId);
+export function removeFighterFromRadar(userId: string) {
+    globalRadar.delete(userId);
 }
 
 export function getFighterExactCoords(
-    city: string,
     userId: string
 ): { lat: number; lng: number } | null {
-    return cityRadar.get(city)?.get(userId)?.exactCoords ?? null;
+    return globalRadar.get(userId)?.exactCoords ?? null;
 }
 
-// Strips exactCoords before sending to clients
-export function getPublicCityRadar(city: string) {
-    const fighters = cityRadar.get(city);
-    if (!fighters) return [];
+/**
+ * Returns all active fighters within `radiusKm` of `(lat, lng)`
+ * with `exactCoords` stripped and `distanceKm` attached (sorted closest first).
+ */
+export function getNearbyFighters(
+    lat: number,
+    lng: number,
+    radiusKm: number = DEFAULT_RADAR_RADIUS_KM
+): NearbyFighter[] {
+    const results: NearbyFighter[] = [];
 
-    return Array.from(fighters.values()).map(({ exactCoords: _, ...publicCard }) => publicCard);
+    for (const fighter of globalRadar.values()) {
+        const distanceKm = getDistanceKm(
+            lat,
+            lng,
+            fighter.exactCoords.lat,
+            fighter.exactCoords.lng
+        );
+
+        if (distanceKm <= radiusKm) {
+            const { exactCoords: _, ...publicCard } = fighter;
+            results.push({
+                ...publicCard,
+                distanceKm,
+            });
+        }
+    }
+
+    return results.sort((a, b) => a.distanceKm - b.distanceKm);
+}
+
+/**
+ * Counts active fighters on the global radar (optionally filtered by city).
+ */
+export function getOnlineFighterCount(city?: string): number {
+    if (!city) return globalRadar.size;
+    const normalized = city.toLowerCase().trim();
+    let count = 0;
+    for (const fighter of globalRadar.values()) {
+        if (fighter.city.toLowerCase().trim() === normalized) {
+            count += 1;
+        }
+    }
+    return count;
 }

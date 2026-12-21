@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { User } from "../users/user.model.js";
 import { Match } from "../matches/match.model.js";
-import { getPublicCityRadar } from "../radar/radar.service.js";
+import { getOnlineFighterCount } from "../radar/radar.service.js";
 import { requireAuth } from "../auth/auth.middleware.js";
 
 const router = Router();
@@ -27,7 +27,7 @@ router.get("/:city/status", requireAuth, async (req, res) => {
         Match.countDocuments({ city, status: { $in: ["LOCKED", "LIVE"] } }),
     ]);
 
-    const fightersOnline = getPublicCityRadar(city).length;
+    const fightersOnline = getOnlineFighterCount(city);
 
     res.json({
         city,

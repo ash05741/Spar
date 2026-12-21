@@ -110,16 +110,16 @@ export function registerMatchHandlers(io: Server, socket: AuthedSocket) {
             match.status = "SEARCHING_WATCHER";
 
             // Capture exact coordinates BEFORE removing fighters from public radar
-            const coordsA = getFighterExactCoords(match.city, fighterAId);
-            const coordsB = getFighterExactCoords(match.city, fighterBId);
+            const coordsA = getFighterExactCoords(fighterAId);
+            const coordsB = getFighterExactCoords(fighterBId);
             const midpoint =
                 coordsA && coordsB
                     ? calculateMidpoint(coordsA, coordsB)
                     : coordsA ?? coordsB ?? DEFAULT_FALLBACK_COORDS;
 
             // Remove both fighters from the public radar so nobody else can challenge them
-            removeFighterFromRadar(match.city, fighterAId);
-            removeFighterFromRadar(match.city, fighterBId);
+            removeFighterFromRadar(fighterAId);
+            removeFighterFromRadar(fighterBId);
 
             io.to(`user:${fighterAId}`).emit("match:searching_watcher", {
                 matchId: match.id,

@@ -33,11 +33,19 @@ export interface IMatch extends Document {
         label?: string;
     };
 
-    // Watcher's mandatory pre-fight checklist
+    // Watcher's mandatory 4-item pre-fight checklist
     checklist: {
+        fightersGenuine: boolean;
         identityVerified: boolean;
         noWeapons: boolean;
         soloConfirmed: boolean;
+    };
+
+    // Watcher-only live stream state
+    stream: {
+        isLive: boolean;
+        startedAt?: Date;
+        startedBy?: Types.ObjectId;
     };
 
     outcome?: MatchOutcome;
@@ -75,9 +83,16 @@ const matchSchema = new Schema<IMatch>(
         },
 
         checklist: {
+            fightersGenuine: { type: Boolean, default: false },
             identityVerified: { type: Boolean, default: false },
             noWeapons: { type: Boolean, default: false },
             soloConfirmed: { type: Boolean, default: false },
+        },
+
+        stream: {
+            isLive: { type: Boolean, default: false },
+            startedAt: Date,
+            startedBy: { type: Schema.Types.ObjectId, ref: "User" },
         },
 
         outcome: {

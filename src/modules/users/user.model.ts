@@ -1,5 +1,7 @@
 import { Schema, model, type Document } from "mongoose";
 
+export type AccountTag = "FIGHTER" | "WATCHER";
+
 export interface IUser extends Document {
     email: string;
     password: string;
@@ -24,6 +26,7 @@ export interface IUser extends Document {
     totalMatches: number;
     conductScore: number;
     watcherTier: 0 | 1 | 2 | 3; // 0 = Fighter only, 1-3 = Watcher tiers
+    accountTag: AccountTag;
 }
 
 const userSchema = new Schema<IUser>(
@@ -51,6 +54,11 @@ const userSchema = new Schema<IUser>(
         totalMatches: { type: Number, default: 0 },
         conductScore: { type: Number, default: 100 },
         watcherTier: { type: Number, enum: [0, 1, 2, 3], default: 0 },
+        accountTag: {
+            type: String,
+            enum: ["FIGHTER", "WATCHER"],
+            default: "FIGHTER",
+        },
     },
     { timestamps: true }
 );

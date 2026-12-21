@@ -50,6 +50,7 @@ router.post("/signup", async (req, res) => {
             city: user.city,
             rank: user.rank,
             watcherTier: user.watcherTier,
+            accountTag: user.accountTag,
         },
     });
 });
@@ -80,6 +81,7 @@ router.post("/login", async (req, res) => {
             city: user.city,
             rank: user.rank,
             watcherTier: user.watcherTier,
+            accountTag: user.accountTag,
         },
     });
 });

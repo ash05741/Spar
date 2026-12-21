@@ -1,4 +1,5 @@
 import type { Server } from "socket.io";
+import { getDistanceKm } from "../../core/geo/distance.js";
 
 export interface GeoCoords {
     lat: number;
@@ -73,17 +74,7 @@ export function calculateMidpoint(a: GeoCoords, b: GeoCoords): GeoCoords {
  * Great-circle Haversine distance in kilometers.
  */
 export function haversineDistanceKm(a: GeoCoords, b: GeoCoords): number {
-    const toRad = (deg: number) => (deg * Math.PI) / 180;
-    const R = 6371;
-    const dLat = toRad(b.lat - a.lat);
-    const dLng = toRad(b.lng - a.lng);
-    const sinLat = Math.sin(dLat / 2);
-    const sinLng = Math.sin(dLng / 2);
-    const h =
-        sinLat * sinLat +
-        Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * sinLng * sinLng;
-    const c = 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
-    return Number((R * c).toFixed(2));
+    return getDistanceKm(a.lat, a.lng, b.lat, b.lng);
 }
 
 export function getSortedWatchersByDistance(

@@ -1,34 +1,131 @@
 import type { Server } from "socket.io";
 import type { AuthedSocket } from "../../socket/socket.js";
 import { User } from "../users/user.model.js";
-import { Match } from "../matches/match.model.js";
-import { MatchOutcome } from "../matches/match.model.js";
+import { Match, type MatchOutcome } from "../matches/match.model.js";
 import { applyMatchResult } from "./progression.service.js";
+import {
+    claimDispatch,
+    getWatcherCoords,
+    handleWatcherDecline,
+    removeOnlineWatcher,
+    upsertOnlineWatcher,
+} from "./watcher.service.js";
+
+function toDossierFighter(user: {
+    id: string;
+    callSign: string;
+    realName: string;
+    verifiedFaceUrl: string;
+    avatarUrl: string;
+    heightCm: number;
+    weightKg: number;
+    fightingStyle: string;
+    rank: number;
+    wins: number;
+    losses: number;
+}) {
+    return {
+        userId: user.id,
+        callSign: user.callSign,
+        realName: user.realName,
+        verifiedFaceUrl: user.verifiedFaceUrl,
+        avatarUrl: user.avatarUrl,
+        heightCm: user.heightCm,
+        weightKg: user.weightKg,
+        fightingStyle: user.fightingStyle,
+        rank: user.rank,
+        wins: user.wins,
+        losses: user.losses,
+    };
+}
 
 export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
     const { userId, city } = socket.data;
 
-    // 1. Toggle Watcher Mode ON/OFF
+    // 1. Live Watcher GPS heartbeat & presence (`watcher:ping`)
+    socket.on("watcher:ping", async (coords: { lat: number; lng: number }) => {
+        if (typeof coords?.lat !== "number" || typeof coords?.lng !== "number") return;
+
+        const user = await User.findById(userId);
+        if (!user || user.accountTag !== "WATCHER" || user.watcherTier < 1) {
+            socket.emit("watcher:error", {
+                error: "Only promoted WATCHER accounts (Tier 1+) can broadcast Watcher duty GPS",
+            });
+            return;
+        }
+
+        upsertOnlineWatcher({
+            userId: user.id,
+            callSign: user.callSign,
+            city: user.city,
+            watcherTier: user.watcherTier,
+            coords: { lat: coords.lat, lng: coords.lng },
+        });
+        socket.join(`watchers:${user.city}`);
+
+        socket.emit("watcher:status", {
+            online: true,
+            tier: user.watcherTier,
+            coords: { lat: coords.lat, lng: coords.lng },
+        });
+
+        // Stream live Watcher coordinates ONLY to fighters in matches assigned to this Watcher
+        const assignedMatches = await Match.find({
+            watcher: userId,
+            status: { $in: ["SEARCHING_WATCHER", "LOCKED", "LIVE"] },
+        }).select("_id fighterA fighterB");
+
+        for (const match of assignedMatches) {
+            const payload = {
+                matchId: match.id,
+                watcherCallSign: user.callSign,
+                lat: coords.lat,
+                lng: coords.lng,
+                updatedAt: new Date().toISOString(),
+            };
+            io.to(`user:${match.fighterA}`).emit("watcher:location_update", payload);
+            io.to(`user:${match.fighterB}`).emit("watcher:location_update", payload);
+        }
+    });
+
+    // 2. Toggle Watcher Duty ON/OFF
     socket.on("watcher:toggle", async ({ online }: { online: boolean }) => {
         const user = await User.findById(userId);
-        if (!user || user.watcherTier < 1) {
-            socket.emit("watcher:error", { error: "You have not unlocked Watcher status yet" });
+        if (!user || user.accountTag !== "WATCHER" || user.watcherTier < 1) {
+            socket.emit("watcher:error", {
+                error: "Graduate to a WATCHER account (Tier 1+) to go on Watcher duty",
+            });
             return;
         }
 
         if (online) {
-            socket.join(`watchers:${city}`);
+            socket.join(`watchers:${user.city}`);
         } else {
-            socket.leave(`watchers:${city}`);
+            socket.leave(`watchers:${user.city}`);
+            removeOnlineWatcher(user.city, userId);
         }
 
         socket.emit("watcher:status", { online, tier: user.watcherTier });
     });
 
-    // 2. Watcher claims an available match (atomic lock)
+    // 3. Decline a Rapido-style dispatch offer -> Immediate rollover to #2 closest Watcher
+    socket.on("watcher:decline", ({ matchId }: { matchId: string }) => {
+        if (!matchId) return;
+        const rolledOver = handleWatcherDecline(io, matchId, userId);
+        if (rolledOver) {
+            socket.emit("watcher:dispatch_declined", { matchId });
+        }
+    });
+
+    // 4. Accept an offered match -> Atomic lock + Send full Match Dossier
     socket.on("watcher:accept", async ({ matchId }: { matchId: string }) => {
         const watcher = await User.findById(userId);
-        if (!watcher || watcher.watcherTier < 1) return;
+        if (!watcher || watcher.accountTag !== "WATCHER" || watcher.watcherTier < 1) {
+            socket.emit("watcher:error", {
+                error: "Only promoted WATCHER accounts can accept match dispatches",
+            });
+            return;
+        }
 
         const match = await Match.findOneAndUpdate(
             {
@@ -47,17 +144,56 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             return;
         }
 
-        // Notify both fighters that a Watcher is assigned and picking a spot
-        const payload = { matchId: match.id, watcherCallSign: watcher.callSign };
-        io.to(`user:${match.fighterA}`).emit("match:watcher_assigned", payload);
-        io.to(`user:${match.fighterB}`).emit("match:watcher_assigned", payload);
-        socket.emit("watcher:claimed", { matchId: match.id });
+        // Stop auto-dispatch rollover timer immediately
+        claimDispatch(match.id);
+        socket.join(`match:${match.id}`);
+
+        // Fetch BOTH fighters' full private dossiers for the assigned Watcher ONLY
+        const [fighterA, fighterB] = await Promise.all([
+            User.findById(match.fighterA).select("+realName +verifiedFaceUrl"),
+            User.findById(match.fighterB).select("+realName +verifiedFaceUrl"),
+        ]);
+
+        const watcherCoords = getWatcherCoords(watcher.city, watcher.id);
+
+        // Notify both fighters that a Watcher is assigned and heading over
+        const fighterPayload = {
+            matchId: match.id,
+            watcherCallSign: watcher.callSign,
+            watcherCoords,
+        };
+        io.to(`user:${match.fighterA}`).emit("match:watcher_assigned", fighterPayload);
+        io.to(`user:${match.fighterB}`).emit("match:watcher_assigned", fighterPayload);
+
+        // Send full Match Dossier to the assigned Watcher
+        socket.emit("watcher:claimed", {
+            matchId: match.id,
+            city: match.city,
+            status: match.status,
+            dossier:
+                fighterA && fighterB
+                    ? {
+                          fighterA: toDossierFighter(fighterA),
+                          fighterB: toDossierFighter(fighterB),
+                      }
+                    : null,
+        });
     });
 
-    // 3. Watcher sets the neutral match location -> Match LOCKED
+    // 5. Watcher sets the neutral match location -> Match LOCKED
     socket.on(
         "watcher:set_location",
-        async ({ matchId, lat, lng, label }: { matchId: string; lat: number; lng: number; label?: string }) => {
+        async ({
+            matchId,
+            lat,
+            lng,
+            label,
+        }: {
+            matchId: string;
+            lat: number;
+            lng: number;
+            label?: string;
+        }) => {
             const match = await Match.findOne({
                 _id: matchId,
                 watcher: userId,
@@ -77,7 +213,7 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
         }
     );
 
-    // 4. Watcher completes 3-item checklist & starts the match -> LIVE
+    // 6. Watcher completes ALL 4 genuine verification checks & starts the match -> LIVE
     socket.on(
         "watcher:start_match",
         async ({
@@ -85,13 +221,23 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             checklist,
         }: {
             matchId: string;
-            checklist: { identityVerified: boolean; noWeapons: boolean; soloConfirmed: boolean };
+            checklist: {
+                fightersGenuine: boolean;
+                identityVerified: boolean;
+                noWeapons: boolean;
+                soloConfirmed: boolean;
+            };
         }) => {
             const allChecked =
-                checklist?.identityVerified && checklist?.noWeapons && checklist?.soloConfirmed;
+                Boolean(checklist?.fightersGenuine) &&
+                Boolean(checklist?.identityVerified) &&
+                Boolean(checklist?.noWeapons) &&
+                Boolean(checklist?.soloConfirmed);
 
             if (!allChecked) {
-                socket.emit("watcher:error", { error: "All 3 safety checks must be confirmed before starting" });
+                socket.emit("watcher:error", {
+                    error: "All 4 safety & genuine-fighter checks must be confirmed before starting",
+                });
                 return;
             }
 
@@ -103,7 +249,12 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
 
             if (!match) return;
 
-            match.checklist = checklist;
+            match.checklist = {
+                fightersGenuine: true,
+                identityVerified: true,
+                noWeapons: true,
+                soloConfirmed: true,
+            };
             match.status = "LIVE";
             await match.save();
 
@@ -113,6 +264,88 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
         }
     );
 
+    // 7. Watcher-ONLY live stream start
+    socket.on("watcher:stream_start", async ({ matchId }: { matchId: string }) => {
+        const match = await Match.findById(matchId);
+        if (!match) {
+            socket.emit("watcher:error", { error: "Match not found" });
+            return;
+        }
+        if (match.watcher?.toString() !== userId) {
+            socket.emit("watcher:error", {
+                error: "Only the assigned Watcher can start the live stream",
+            });
+            return;
+        }
+        if (match.status !== "LIVE") {
+            socket.emit("watcher:error", {
+                error: "Live stream can only be started once the match is LIVE",
+            });
+            return;
+        }
+
+        const watcher = await User.findById(userId).select("callSign");
+        const startedAt = new Date();
+        match.stream = {
+            isLive: true,
+            startedAt,
+            startedBy: userId as any,
+        };
+        await match.save();
+
+        const payload = {
+            matchId: match.id,
+            isLive: true,
+            startedAt: startedAt.toISOString(),
+            watcherCallSign: watcher?.callSign ?? "WATCHER",
+        };
+        io.to(`city:${match.city}`)
+            .to(`match:${match.id}`)
+            .to(`user:${match.fighterA}`)
+            .to(`user:${match.fighterB}`)
+            .emit("match:stream_status", payload);
+    });
+
+    // 8. Watcher-ONLY live stream stop
+    socket.on("watcher:stream_stop", async ({ matchId }: { matchId: string }) => {
+        const match = await Match.findById(matchId);
+        if (!match) {
+            socket.emit("watcher:error", { error: "Match not found" });
+            return;
+        }
+        if (match.watcher?.toString() !== userId) {
+            socket.emit("watcher:error", {
+                error: "Only the assigned Watcher can stop the live stream",
+            });
+            return;
+        }
+        if (match.status !== "LIVE") {
+            socket.emit("watcher:error", {
+                error: "Live stream can only be stopped while the match is LIVE",
+            });
+            return;
+        }
+
+        const watcher = await User.findById(userId).select("callSign");
+        match.stream = {
+            ...match.stream,
+            isLive: false,
+        };
+        await match.save();
+
+        const payload = {
+            matchId: match.id,
+            isLive: false,
+            watcherCallSign: watcher?.callSign ?? "WATCHER",
+        };
+        io.to(`city:${match.city}`)
+            .to(`match:${match.id}`)
+            .to(`user:${match.fighterA}`)
+            .to(`user:${match.fighterB}`)
+            .emit("match:stream_status", payload);
+    });
+
+    // 9. Submit final match result & reward progression
     socket.on(
         "watcher:submit_result",
         async ({ matchId, outcome }: { matchId: string; outcome: MatchOutcome }) => {
@@ -132,9 +365,22 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
 
             if (!match) return;
 
+            const wasStreaming = Boolean(match.stream?.isLive);
             match.outcome = outcome;
             match.status = "COMPLETED";
+            match.stream = {
+                ...match.stream,
+                isLive: false,
+            };
             await match.save();
+
+            if (wasStreaming) {
+                io.to(`city:${match.city}`)
+                    .to(`match:${match.id}`)
+                    .to(`user:${match.fighterA}`)
+                    .to(`user:${match.fighterB}`)
+                    .emit("match:stream_status", { matchId: match.id, isLive: false });
+            }
 
             await applyMatchResult(
                 match.fighterA.toString(),
@@ -149,4 +395,8 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             socket.emit("match:completed", payload);
         }
     );
+
+    socket.on("disconnect", () => {
+        removeOnlineWatcher(city, userId);
+    });
 }

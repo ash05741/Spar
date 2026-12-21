@@ -41,6 +41,13 @@ export function removeFighterFromRadar(city: string, userId: string) {
     cityRadar.get(city)?.delete(userId);
 }
 
+export function getFighterExactCoords(
+    city: string,
+    userId: string
+): { lat: number; lng: number } | null {
+    return cityRadar.get(city)?.get(userId)?.exactCoords ?? null;
+}
+
 // Strips exactCoords before sending to clients
 export function getPublicCityRadar(city: string) {
     const fighters = cityRadar.get(city);

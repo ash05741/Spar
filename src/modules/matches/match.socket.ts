@@ -2,7 +2,17 @@ import type { Server } from "socket.io";
 import type { AuthedSocket } from "../../socket/socket.js";
 import { Match } from "./match.model.js";
 import { User } from "../users/user.model.js";
-import { removeFighterFromRadar } from "../radar/radar.service.js";
+import {
+    getFighterExactCoords,
+    removeFighterFromRadar,
+} from "../radar/radar.service.js";
+import {
+    calculateMidpoint,
+    cancelDispatch,
+    startAutoDispatch,
+} from "../watchers/watcher.service.js";
+
+const DEFAULT_FALLBACK_COORDS = { lat: 40.688, lng: -73.968 };
 
 export function registerMatchHandlers(io: Server, socket: AuthedSocket) {
     const { userId, city } = socket.data;
@@ -84,29 +94,48 @@ export function registerMatchHandlers(io: Server, socket: AuthedSocket) {
         });
     });
 
-    // 3. Both fighters confirm after seeing faces -> Search for Watcher
+    // 3. Both fighters confirm after seeing faces -> Proximity Auto-Dispatch Watcher
     socket.on("match:confirm", async ({ matchId }: { matchId: string }) => {
         const match = await Match.findById(matchId);
         if (!match || match.status !== "AGREED") return;
 
-        if (match.fighterA.toString() === userId) match.fighterAConfirmed = true;
-        else if (match.fighterB.toString() === userId) match.fighterBConfirmed = true;
+        const fighterAId = match.fighterA.toString();
+        const fighterBId = match.fighterB.toString();
+
+        if (fighterAId === userId) match.fighterAConfirmed = true;
+        else if (fighterBId === userId) match.fighterBConfirmed = true;
         else return;
 
         if (match.fighterAConfirmed && match.fighterBConfirmed) {
             match.status = "SEARCHING_WATCHER";
 
+            // Capture exact coordinates BEFORE removing fighters from public radar
+            const coordsA = getFighterExactCoords(match.city, fighterAId);
+            const coordsB = getFighterExactCoords(match.city, fighterBId);
+            const midpoint =
+                coordsA && coordsB
+                    ? calculateMidpoint(coordsA, coordsB)
+                    : coordsA ?? coordsB ?? DEFAULT_FALLBACK_COORDS;
+
             // Remove both fighters from the public radar so nobody else can challenge them
-            removeFighterFromRadar(match.city, match.fighterA.toString());
-            removeFighterFromRadar(match.city, match.fighterB.toString());
+            removeFighterFromRadar(match.city, fighterAId);
+            removeFighterFromRadar(match.city, fighterBId);
 
-            io.to(`user:${match.fighterA}`).emit("match:searching_watcher", { matchId: match.id });
-            io.to(`user:${match.fighterB}`).emit("match:searching_watcher", { matchId: match.id });
+            io.to(`user:${fighterAId}`).emit("match:searching_watcher", {
+                matchId: match.id,
+                midpoint,
+            });
+            io.to(`user:${fighterBId}`).emit("match:searching_watcher", {
+                matchId: match.id,
+                midpoint,
+            });
 
-            // Broadcast to online Watchers in the city (handled in Milestone 8)
-            io.to(`watchers:${match.city}`).emit("watcher:match_available", {
+            // Rapido-style proximity auto-dispatch: offer ONLY to closest online WATCHER
+            startAutoDispatch(io, {
                 matchId: match.id,
                 city: match.city,
+                targetCoords: midpoint,
+                fighterIds: [fighterAId, fighterBId],
             });
         }
 
@@ -124,11 +153,16 @@ export function registerMatchHandlers(io: Server, socket: AuthedSocket) {
 
         if (["LIVE", "COMPLETED", "CANCELLED"].includes(match.status)) return;
 
+        cancelDispatch(match.id, io);
+
         match.status = "CANCELLED";
         match.cancelledBy = userId as any;
         await match.save();
 
         io.to(`user:${match.fighterA}`).emit("match:cancelled", { matchId: match.id });
         io.to(`user:${match.fighterB}`).emit("match:cancelled", { matchId: match.id });
+        if (match.watcher) {
+            io.to(`user:${match.watcher}`).emit("match:cancelled", { matchId: match.id });
+        }
     });
 }

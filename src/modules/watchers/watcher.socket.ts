@@ -14,11 +14,11 @@ import {
 function toDossierFighter(user: {
     id: string;
     callSign: string;
-    realName: string;
+    realName?: string;
     verifiedFaceUrl: string;
     avatarUrl: string;
-    heightCm: number;
-    weightKg: number;
+    heightCm?: number;
+    weightKg?: number;
     fightingStyle: string;
     rank: number;
     wins: number;
@@ -27,11 +27,11 @@ function toDossierFighter(user: {
     return {
         userId: user.id,
         callSign: user.callSign,
-        realName: user.realName,
+        realName: user.realName ?? user.callSign,
         verifiedFaceUrl: user.verifiedFaceUrl,
         avatarUrl: user.avatarUrl,
-        heightCm: user.heightCm,
-        weightKg: user.weightKg,
+        heightCm: user.heightCm ?? 0,
+        weightKg: user.weightKg ?? 0,
         fightingStyle: user.fightingStyle,
         rank: user.rank,
         wins: user.wins,
@@ -40,6 +40,9 @@ function toDossierFighter(user: {
 }
 
 export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
+    // Strictly lock ALL Watcher socket events/listeners to WATCHER accounts only
+    if (socket.data.accountTag !== "WATCHER") return;
+
     const { userId, city } = socket.data;
 
     // 1. Live Watcher GPS heartbeat & presence (`watcher:ping`)
@@ -106,6 +109,18 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
         }
 
         socket.emit("watcher:status", { online, tier: user.watcherTier });
+    });
+
+    // Explicit off-duty event when a Watcher switches activeMode to "USER"
+    socket.on("watcher:leave", async () => {
+        socket.leave(`watchers:${city}`);
+        removeOnlineWatcher(city, userId);
+        const user = await User.findById(userId).select("watcherTier city");
+        if (user?.city) {
+            socket.leave(`watchers:${user.city}`);
+            removeOnlineWatcher(user.city, userId);
+        }
+        socket.emit("watcher:status", { online: false, tier: user?.watcherTier ?? 0 });
     });
 
     // 3. Decline a Rapido-style dispatch offer -> Immediate rollover to #2 closest Watcher
@@ -300,6 +315,7 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             watcherCallSign: watcher?.callSign ?? "WATCHER",
         };
         io.to(`city:${match.city}`)
+            .to("stream:global")
             .to(`match:${match.id}`)
             .to(`user:${match.fighterA}`)
             .to(`user:${match.fighterB}`)
@@ -339,6 +355,7 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             watcherCallSign: watcher?.callSign ?? "WATCHER",
         };
         io.to(`city:${match.city}`)
+            .to("stream:global")
             .to(`match:${match.id}`)
             .to(`user:${match.fighterA}`)
             .to(`user:${match.fighterB}`)
@@ -376,6 +393,7 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
 
             if (wasStreaming) {
                 io.to(`city:${match.city}`)
+                    .to("stream:global")
                     .to(`match:${match.id}`)
                     .to(`user:${match.fighterA}`)
                     .to(`user:${match.fighterB}`)

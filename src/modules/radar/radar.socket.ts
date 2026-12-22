@@ -38,25 +38,44 @@ function broadcastProximityRadar(
     }
 }
 
+/**
+ * Shared cleanup used by both `radar:leave` (switching to USER mode) and `disconnect`.
+ */
+function removeFighterAndBroadcast(io: Server, userId: string) {
+    const lastCoords = getFighterExactCoords(userId);
+    removeFighterFromRadar(userId);
+
+    if (lastCoords) {
+        broadcastProximityRadar(
+            io,
+            lastCoords.lat,
+            lastCoords.lng,
+            DEFAULT_RADAR_RADIUS_KM
+        );
+    }
+}
+
 export function registerRadarHandlers(io: Server, socket: AuthedSocket) {
     const { userId } = socket.data;
 
     socket.on("radar:ping", async (coords: { lat: number; lng: number }) => {
+        // Strictly Fighter-only: USER and WATCHER accounts must NEVER enter the radar or receive fighter coords
+        if (socket.data.accountTag !== "FIGHTER") return;
+
         if (typeof coords?.lat !== "number" || typeof coords?.lng !== "number") return;
         if (!Number.isFinite(coords.lat) || !Number.isFinite(coords.lng)) return;
 
         const user = await User.findById(userId);
-        if (!user) return;
+        if (!user || user.accountTag !== "FIGHTER") return;
 
-        // Capture previous position so fighters who moved out of range also refresh
         const previousCoords = getFighterExactCoords(user.id);
 
         upsertFighterOnRadar({
             userId: user.id,
             callSign: user.callSign,
             avatarUrl: user.avatarUrl,
-            heightCm: user.heightCm,
-            weightKg: user.weightKg,
+            heightCm: user.heightCm ?? 0,
+            weightKg: user.weightKg ?? 0,
             fightingStyle: user.fightingStyle,
             rank: user.rank,
             wins: user.wins,
@@ -77,17 +96,12 @@ export function registerRadarHandlers(io: Server, socket: AuthedSocket) {
         }
     });
 
-    socket.on("disconnect", () => {
-        const lastCoords = getFighterExactCoords(userId);
-        removeFighterFromRadar(userId);
+    // Immediate removal when a Fighter switches activeMode to "USER"
+    socket.on("radar:leave", () => {
+        removeFighterAndBroadcast(io, userId);
+    });
 
-        if (lastCoords) {
-            broadcastProximityRadar(
-                io,
-                lastCoords.lat,
-                lastCoords.lng,
-                DEFAULT_RADAR_RADIUS_KM
-            );
-        }
+    socket.on("disconnect", () => {
+        removeFighterAndBroadcast(io, userId);
     });
 }

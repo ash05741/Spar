@@ -19,6 +19,10 @@ export function registerMatchHandlers(io: Server, socket: AuthedSocket) {
 
     // 1. Fighter A challenges Fighter B
     socket.on("match:challenge", async ({ opponentId }: { opponentId: string }) => {
+        if (socket.data.accountTag !== "FIGHTER") {
+            socket.emit("match:error", { error: "Only Fighter accounts can challenge fighters" });
+            return;
+        }
         if (!opponentId || opponentId === userId) return;
 
         // Prevent double-booking either fighter
@@ -56,6 +60,10 @@ export function registerMatchHandlers(io: Server, socket: AuthedSocket) {
 
     // 2. Fighter B accepts -> Unlock private face photos for both
     socket.on("match:accept", async ({ matchId }: { matchId: string }) => {
+        if (socket.data.accountTag !== "FIGHTER") {
+            socket.emit("match:error", { error: "Only Fighter accounts can participate in matches" });
+            return;
+        }
         const match = await Match.findById(matchId);
         if (!match || match.status !== "CHALLENGED") return;
         if (match.fighterB.toString() !== userId) return;
@@ -96,6 +104,10 @@ export function registerMatchHandlers(io: Server, socket: AuthedSocket) {
 
     // 3. Both fighters confirm after seeing faces -> Proximity Auto-Dispatch Watcher
     socket.on("match:confirm", async ({ matchId }: { matchId: string }) => {
+        if (socket.data.accountTag !== "FIGHTER") {
+            socket.emit("match:error", { error: "Only Fighter accounts can participate in matches" });
+            return;
+        }
         const match = await Match.findById(matchId);
         if (!match || match.status !== "AGREED") return;
 
@@ -144,6 +156,10 @@ export function registerMatchHandlers(io: Server, socket: AuthedSocket) {
 
     // 4. One-Click Cancel (available at any stage before LIVE)
     socket.on("match:cancel", async ({ matchId }: { matchId: string }) => {
+        if (socket.data.accountTag !== "FIGHTER") {
+            socket.emit("match:error", { error: "Only Fighter accounts can cancel matches" });
+            return;
+        }
         const match = await Match.findById(matchId);
         if (!match) return;
 

@@ -6,14 +6,21 @@ import { requireAuth } from "../auth/auth.middleware.js";
 
 const router = Router();
 
-// 1. Top 50 fighters in a city (sorted by rank, then wins)
+// 1. Top 50 FIGHTERS in a city (or globally if city === "global" / "all")
+// Strictly excludes SPECTATOR and WATCHER accounts and never returns private fields.
 router.get("/:city", requireAuth, async (req, res) => {
     const city = String(req.params.city).toLowerCase().trim();
+    const filter: Record<string, string> =
+        city === "global" || city === "all"
+            ? { accountTag: "FIGHTER" }
+            : { city, accountTag: "FIGHTER" };
 
-    const fighters = await User.find({ city })
+    const fighters = await User.find(filter)
         .sort({ rank: -1, wins: -1 })
         .limit(50)
-        .select("callSign avatarUrl rank xp wins losses totalMatches watcherTier fightingStyle");
+        .select(
+            "callSign avatarUrl heightCm weightKg rank xp wins losses totalMatches watcherTier fightingStyle accountTag"
+        );
 
     res.json({ city, leaderboard: fighters });
 });
@@ -21,13 +28,18 @@ router.get("/:city", requireAuth, async (req, res) => {
 // 2. Live city status for the sidebar
 router.get("/:city/status", requireAuth, async (req, res) => {
     const city = String(req.params.city).toLowerCase().trim();
+    const matchFilter =
+        city === "global" || city === "all" ? {} : { city };
 
     const [liveSpars, watchersDispatched] = await Promise.all([
-        Match.countDocuments({ city, status: "LIVE" }),
-        Match.countDocuments({ city, status: { $in: ["LOCKED", "LIVE"] } }),
+        Match.countDocuments({ ...matchFilter, status: "LIVE" }),
+        Match.countDocuments({ ...matchFilter, status: { $in: ["LOCKED", "LIVE"] } }),
     ]);
 
-    const fightersOnline = getOnlineFighterCount(city);
+    const fightersOnline =
+        city === "global" || city === "all"
+            ? getOnlineFighterCount()
+            : getOnlineFighterCount(city);
 
     res.json({
         city,

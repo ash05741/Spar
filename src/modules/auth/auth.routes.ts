@@ -13,32 +13,57 @@ function signToken(userId: string, city: string) {
 }
 
 router.post("/signup", async (req, res) => {
-    const parsed = signupSchema.safeParse(req.body);
+    // Reject WATCHER at signup — Watchers can only graduate from FIGHTER
+    if (req.body?.accountTag === "WATCHER") {
+        res.status(400).json({
+            error: "Watcher accounts cannot be created at signup. Sign up as a Fighter and apply after reaching the minimum rank.",
+        });
+        return;
+    }
+
+    const parsed = signupSchema.safeParse({
+        ...req.body,
+        accountTag: req.body?.accountTag ?? "FIGHTER",
+    });
+
     if (!parsed.success) {
         res.status(400).json({ error: parsed.error.flatten().fieldErrors });
         return;
     }
 
-    const { email, password, callSign, realName, heightCm, weightKg, fightingStyle, city } = parsed.data;
-
-    const existing = await User.findOne({ $or: [{ email }, { callSign }] });
+    const data = parsed.data;
+    const existing = await User.findOne({
+        $or: [{ email: data.email }, { callSign: data.callSign }],
+    });
     if (existing) {
         res.status(409).json({ error: "Email or Call Sign already taken" });
         return;
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await bcrypt.hash(data.password, 10);
 
-    const user = await User.create({
-        email,
-        password: hashedPassword,
-        callSign,
-        realName,
-        heightCm,
-        weightKg,
-        fightingStyle,
-        city,
-    });
+    const user =
+        data.accountTag === "USER"
+            ? await User.create({
+                  accountTag: "USER",
+                  activeMode: "USER",
+                  email: data.email,
+                  password: hashedPassword,
+                  callSign: data.callSign,
+                  city: data.city ? data.city.toLowerCase().trim() : "global",
+              })
+            : await User.create({
+                  accountTag: "FIGHTER",
+                  activeMode: "FIGHTER",
+                  email: data.email,
+                  password: hashedPassword,
+                  callSign: data.callSign,
+                  realName: data.realName,
+                  heightCm: data.heightCm,
+                  weightKg: data.weightKg,
+                  fightingStyle: data.fightingStyle || "Freestyle",
+                  city: data.city.toLowerCase().trim(),
+              });
 
     const token = signToken(user.id, user.city);
 
@@ -51,6 +76,7 @@ router.post("/signup", async (req, res) => {
             rank: user.rank,
             watcherTier: user.watcherTier,
             accountTag: user.accountTag,
+            activeMode: user.activeMode,
         },
     });
 });
@@ -82,6 +108,7 @@ router.post("/login", async (req, res) => {
             rank: user.rank,
             watcherTier: user.watcherTier,
             accountTag: user.accountTag,
+            activeMode: user.activeMode ?? user.accountTag,
         },
     });
 });

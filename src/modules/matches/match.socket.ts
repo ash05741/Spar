@@ -14,13 +14,25 @@ import {
 
 const DEFAULT_FALLBACK_COORDS = { lat: 40.688, lng: -73.968 };
 
+async function isInFighterMode(userId: string): Promise<boolean> {
+    const user = await User.findById(userId).select("accountTag activeMode");
+    if (!user) return false;
+    const mode = user.activeMode ?? user.accountTag;
+    return (
+        (user.accountTag === "FIGHTER" || user.accountTag === "WATCHER") &&
+        mode === "FIGHTER"
+    );
+}
+
 export function registerMatchHandlers(io: Server, socket: AuthedSocket) {
     const { userId, city } = socket.data;
 
     // 1. Fighter A challenges Fighter B
     socket.on("match:challenge", async ({ opponentId }: { opponentId: string }) => {
-        if (socket.data.accountTag !== "FIGHTER") {
-            socket.emit("match:error", { error: "Only Fighter accounts can challenge fighters" });
+        if (!(await isInFighterMode(userId))) {
+            socket.emit("match:error", {
+                error: "Switch to Fighter mode to challenge fighters",
+            });
             return;
         }
         if (!opponentId || opponentId === userId) return;
@@ -60,8 +72,10 @@ export function registerMatchHandlers(io: Server, socket: AuthedSocket) {
 
     // 2. Fighter B accepts -> Unlock private face photos for both
     socket.on("match:accept", async ({ matchId }: { matchId: string }) => {
-        if (socket.data.accountTag !== "FIGHTER") {
-            socket.emit("match:error", { error: "Only Fighter accounts can participate in matches" });
+        if (!(await isInFighterMode(userId))) {
+            socket.emit("match:error", {
+                error: "Switch to Fighter mode to participate in matches",
+            });
             return;
         }
         const match = await Match.findById(matchId);
@@ -104,8 +118,10 @@ export function registerMatchHandlers(io: Server, socket: AuthedSocket) {
 
     // 3. Both fighters confirm after seeing faces -> Proximity Auto-Dispatch Watcher
     socket.on("match:confirm", async ({ matchId }: { matchId: string }) => {
-        if (socket.data.accountTag !== "FIGHTER") {
-            socket.emit("match:error", { error: "Only Fighter accounts can participate in matches" });
+        if (!(await isInFighterMode(userId))) {
+            socket.emit("match:error", {
+                error: "Switch to Fighter mode to participate in matches",
+            });
             return;
         }
         const match = await Match.findById(matchId);
@@ -156,8 +172,10 @@ export function registerMatchHandlers(io: Server, socket: AuthedSocket) {
 
     // 4. One-Click Cancel (available at any stage before LIVE)
     socket.on("match:cancel", async ({ matchId }: { matchId: string }) => {
-        if (socket.data.accountTag !== "FIGHTER") {
-            socket.emit("match:error", { error: "Only Fighter accounts can cancel matches" });
+        if (!(await isInFighterMode(userId))) {
+            socket.emit("match:error", {
+                error: "Switch to Fighter mode to cancel matches",
+            });
             return;
         }
         const match = await Match.findById(matchId);

@@ -41,11 +41,12 @@ function broadcastProximityRadar(
 /**
  * Shared cleanup used by both `radar:leave` (switching to USER mode) and `disconnect`.
  */
-function removeFighterAndBroadcast(io: Server, userId: string) {
+function removeFighterAndBroadcast(io: Server, userId: string, socketId?: string) {
     const lastCoords = getFighterExactCoords(userId);
-    removeFighterFromRadar(userId);
+    removeFighterFromRadar(userId, socketId);
 
-    if (lastCoords) {
+    // Only broadcast removal if the fighter was actually removed (not replaced by a newer socket)
+    if (lastCoords && !getFighterExactCoords(userId)) {
         broadcastProximityRadar(
             io,
             lastCoords.lat,
@@ -59,19 +60,25 @@ export function registerRadarHandlers(io: Server, socket: AuthedSocket) {
     const { userId } = socket.data;
 
     socket.on("radar:ping", async (coords: { lat: number; lng: number }) => {
-        // Strictly Fighter-only: USER and WATCHER accounts must NEVER enter the radar or receive fighter coords
-        if (socket.data.accountTag !== "FIGHTER") return;
+        // Strictly allow FIGHTER or WATCHER accounts ONLY while their activeMode === "FIGHTER"
+        if (socket.data.accountTag === "USER") return;
 
         if (typeof coords?.lat !== "number" || typeof coords?.lng !== "number") return;
         if (!Number.isFinite(coords.lat) || !Number.isFinite(coords.lng)) return;
 
         const user = await User.findById(userId);
-        if (!user || user.accountTag !== "FIGHTER") return;
+        const currentMode = user?.activeMode ?? user?.accountTag;
+        const canUseFighterRadar =
+            user &&
+            (user.accountTag === "FIGHTER" || user.accountTag === "WATCHER") &&
+            currentMode === "FIGHTER";
+        if (!canUseFighterRadar) return;
 
         const previousCoords = getFighterExactCoords(user.id);
 
         upsertFighterOnRadar({
             userId: user.id,
+            socketId: socket.id,
             callSign: user.callSign,
             avatarUrl: user.avatarUrl,
             heightCm: user.heightCm ?? 0,
@@ -102,6 +109,6 @@ export function registerRadarHandlers(io: Server, socket: AuthedSocket) {
     });
 
     socket.on("disconnect", () => {
-        removeFighterAndBroadcast(io, userId);
+        removeFighterAndBroadcast(io, userId, socket.id);
     });
 }

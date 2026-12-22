@@ -50,10 +50,18 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
         if (typeof coords?.lat !== "number" || typeof coords?.lng !== "number") return;
 
         const user = await User.findById(userId);
-        if (!user || user.accountTag !== "WATCHER" || user.watcherTier < 1) {
+        if (!user || user.accountTag !== "WATCHER") {
             socket.emit("watcher:error", {
-                error: "Only promoted WATCHER accounts (Tier 1+) can broadcast Watcher duty GPS",
+                error: "Only WATCHER accounts can broadcast Watcher duty GPS",
             });
+            return;
+        }
+
+        // Watchers fighting in FIGHTER mode or browsing in USER mode stay off-duty
+        if ((user.activeMode ?? user.accountTag) !== "WATCHER") {
+            socket.leave(`watchers:${user.city}`);
+            removeOnlineWatcher(user.city, userId);
+            socket.emit("watcher:status", { online: false, tier: user.watcherTier });
             return;
         }
 
@@ -94,14 +102,14 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
     // 2. Toggle Watcher Duty ON/OFF
     socket.on("watcher:toggle", async ({ online }: { online: boolean }) => {
         const user = await User.findById(userId);
-        if (!user || user.accountTag !== "WATCHER" || user.watcherTier < 1) {
+        if (!user || user.accountTag !== "WATCHER") {
             socket.emit("watcher:error", {
-                error: "Graduate to a WATCHER account (Tier 1+) to go on Watcher duty",
+                error: "Only WATCHER accounts can go on Watcher duty",
             });
             return;
         }
 
-        if (online) {
+        if (online && (user.activeMode ?? user.accountTag) === "WATCHER") {
             socket.join(`watchers:${user.city}`);
         } else {
             socket.leave(`watchers:${user.city}`);
@@ -135,9 +143,13 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
     // 4. Accept an offered match -> Atomic lock + Send full Match Dossier
     socket.on("watcher:accept", async ({ matchId }: { matchId: string }) => {
         const watcher = await User.findById(userId);
-        if (!watcher || watcher.accountTag !== "WATCHER" || watcher.watcherTier < 1) {
+        if (
+            !watcher ||
+            watcher.accountTag !== "WATCHER" ||
+            (watcher.activeMode ?? watcher.accountTag) !== "WATCHER"
+        ) {
             socket.emit("watcher:error", {
-                error: "Only promoted WATCHER accounts can accept match dispatches",
+                error: "Switch to Watcher mode to accept match dispatches",
             });
             return;
         }

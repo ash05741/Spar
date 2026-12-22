@@ -5,6 +5,7 @@ export const DEFAULT_RADAR_RADIUS_KM = 10;
 
 export interface ActiveFighter {
     userId: string;
+    socketId?: string;
     callSign: string;
     avatarUrl: string;
     heightCm: number;
@@ -19,7 +20,7 @@ export interface ActiveFighter {
     fuzzedCoords: { lat: number; lng: number };
 }
 
-export interface NearbyFighter extends Omit<ActiveFighter, "exactCoords"> {
+export interface NearbyFighter extends Omit<ActiveFighter, "exactCoords" | "socketId"> {
     distanceKm: number;
 }
 
@@ -50,7 +51,16 @@ export function upsertFighterOnRadar(
     });
 }
 
-export function removeFighterFromRadar(userId: string) {
+export function removeFighterFromRadar(userId: string, socketId?: string) {
+    if (!socketId) {
+        globalRadar.delete(userId);
+        return;
+    }
+    const existing = globalRadar.get(userId);
+    // Avoid deleting a newer active tab/reconnected socket when an older socket closes
+    if (existing && existing.socketId && existing.socketId !== socketId) {
+        return;
+    }
     globalRadar.delete(userId);
 }
 
@@ -80,7 +90,7 @@ export function getNearbyFighters(
         );
 
         if (distanceKm <= radiusKm) {
-            const { exactCoords: _, ...publicCard } = fighter;
+            const { exactCoords: _, socketId: __, ...publicCard } = fighter;
             results.push({
                 ...publicCard,
                 distanceKm,

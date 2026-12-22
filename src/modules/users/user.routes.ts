@@ -33,7 +33,7 @@ const watcherApplicationSchema = z.object({
  * Toggle current active view mode (strictly server-enforced by permanent accountTag):
  *  - USER    -> only "USER"
  *  - FIGHTER -> "FIGHTER" | "USER"
- *  - WATCHER -> "WATCHER" | "USER"
+ *  - WATCHER -> "WATCHER" | "FIGHTER" | "USER"
  */
 router.patch("/mode", requireAuth, async (req: AuthRequest, res) => {
     const parsed = modeSchema.safeParse(req.body);
@@ -52,7 +52,7 @@ router.patch("/mode", requireAuth, async (req: AuthRequest, res) => {
     const allowedModes: Record<string, Array<"USER" | "FIGHTER" | "WATCHER">> = {
         USER: ["USER"],
         FIGHTER: ["FIGHTER", "USER"],
-        WATCHER: ["WATCHER", "USER"],
+        WATCHER: ["WATCHER", "FIGHTER", "USER"],
     };
 
     const allowed = allowedModes[user.accountTag] ?? ["USER"];

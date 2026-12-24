@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
+import { allowedOrigins, isOriginAllowed } from "./config/env.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 import leaderboardRoutes from "./modules/leaderboard/leaderboard.routes.js";
 import userRoutes from "./modules/users/user.routes.js";
@@ -8,18 +9,26 @@ import matchRoutes from "./modules/matches/match.routes.js";
 
 const app = express();
 
-export const allowedOrigins = (
-    process.env.CLIENT_URL || "http://localhost:5173"
-)
-    .split(",")
-    .map((origin) => origin.trim());
+export { allowedOrigins };
 
 app.set("trust proxy", 1);
-app.use(helmet());
+app.use(
+    helmet({
+        crossOriginResourcePolicy: { policy: "cross-origin" },
+    })
+);
 app.use(
     cors({
-        origin: allowedOrigins,
+        origin: (origin, callback) => {
+            if (isOriginAllowed(origin)) {
+                callback(null, true);
+                return;
+            }
+            callback(null, false);
+        },
         credentials: true,
+        methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allowedHeaders: ["Content-Type", "Authorization"],
     })
 );
 app.use(express.json());

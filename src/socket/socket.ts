@@ -1,7 +1,7 @@
 import type { Server as HttpServer } from "http";
 import { Server, type Socket } from "socket.io";
 import jwt from "jsonwebtoken";
-import { env } from "../config/env.js";
+import { env, isOriginAllowed } from "../config/env.js";
 import { User, type AccountTag } from "../modules/users/user.model.js";
 import { registerRadarHandlers } from "../modules/radar/radar.socket.js";
 import { registerMatchHandlers } from "../modules/matches/match.socket.js";
@@ -17,7 +17,17 @@ export interface AuthedSocket extends Socket {
 
 export function initSocket(httpServer: HttpServer) {
     const io = new Server(httpServer, {
-        cors: { origin: "*" },
+        cors: {
+            origin: (origin, callback) => {
+                if (isOriginAllowed(origin)) {
+                    callback(null, true);
+                    return;
+                }
+                callback(null, false);
+            },
+            credentials: true,
+            methods: ["GET", "POST"],
+        },
     });
 
     // Verify JWT and attach authoritative role (accountTag) on every socket handshake

@@ -9,8 +9,9 @@ initSocket(server);
 
 async function start() {
     await connectDB();
-    server.listen(env.PORT, () => {
-        console.log(`Server running on http://localhost:${env.PORT}`);
+    server.listen(env.PORT, "0.0.0.0", () => {
+        console.log(`Server running on http://0.0.0.0:${env.PORT}`);
+        console.log("Allowed CORS origins:", env.allowedOrigins);
     });
 }
 

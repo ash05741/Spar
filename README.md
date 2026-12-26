@@ -2,9 +2,6 @@
 
 Express 5, Socket.IO, MongoDB (Mongoose), and LiveKit backend API for **SPAR** — a real-time, location-verified sparring matchmaking and live-streaming platform.
 
-- **Live Backend (Render):** https://spar-yt1e.onrender.com
-- **Live Frontend (Vercel):** https://spar-frontend-tawny.vercel.app
-
 ---
 
 ## Key Features

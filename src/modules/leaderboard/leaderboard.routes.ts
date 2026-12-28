@@ -8,11 +8,13 @@ import { requireAuth } from "../auth/auth.middleware.js";
 
 const router = Router();
 
+const TERMINAL_MATCH_STATUSES = ["ENDED", "COMPLETED", "CANCELLED", "DECLINED"];
+
 /**
  * Computes live, non-drifting counts strictly from active DB records and currently online presence.
  * - `liveSpars`: active `LIVE` bouts with `stream.isLive === true` and an online assigned Watcher
- * - `watchersDispatched`: active `LOCKED` or `LIVE` bouts with an online assigned Watcher
- * Excludes terminal statuses (`COMPLETED`, `CANCELLED`) and orphaned records after disconnects/restarts.
+ * - `watchersDispatched`: active non-terminal bouts (`LOCKED`, or `LIVE` with `stream.isLive === true`) with an online assigned Watcher
+ * Excludes terminal statuses (`ENDED`, `COMPLETED`, `CANCELLED`, `DECLINED`) and stale un-streamed `LIVE` rows.
  */
 export async function computeCityStatus(rawCity: string) {
     const city = String(rawCity || "global").toLowerCase().trim();
@@ -21,6 +23,20 @@ export async function computeCityStatus(rawCity: string) {
     const onlineWatcherIds = getOnlineWatchers(isGlobal ? undefined : city).map(
         (w) => w.userId
     );
+
+    const watchingFilter: Record<string, unknown> = {
+        ...matchFilter,
+        watcher: { $in: onlineWatcherIds },
+        $and: [
+            { status: { $nin: TERMINAL_MATCH_STATUSES } },
+            {
+                $or: [
+                    { status: "LOCKED" },
+                    { status: "LIVE", "stream.isLive": true },
+                ],
+            },
+        ],
+    };
 
     const [liveSpars, watchersDispatched] =
         onlineWatcherIds.length === 0
@@ -32,11 +48,7 @@ export async function computeCityStatus(rawCity: string) {
                       "stream.isLive": true,
                       watcher: { $in: onlineWatcherIds },
                   }),
-                  Match.countDocuments({
-                      ...matchFilter,
-                      status: { $in: ["LOCKED", "LIVE"] },
-                      watcher: { $in: onlineWatcherIds },
-                  }),
+                  Match.countDocuments(watchingFilter),
               ]);
 
     const fightersOnline = isGlobal

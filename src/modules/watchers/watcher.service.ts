@@ -53,7 +53,14 @@ export function removeOnlineWatcher(city: string, userId: string) {
     cityWatchers.get(cityKey)?.delete(userId);
 }
 
-export function getOnlineWatchers(city: string): OnlineWatcher[] {
+export function getOnlineWatchers(city?: string): OnlineWatcher[] {
+    if (!city) {
+        const all: OnlineWatcher[] = [];
+        for (const cityMap of cityWatchers.values()) {
+            all.push(...cityMap.values());
+        }
+        return all;
+    }
     const cityKey = city.toLowerCase().trim();
     return Array.from(cityWatchers.get(cityKey)?.values() ?? []);
 }

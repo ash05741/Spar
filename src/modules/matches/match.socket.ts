@@ -11,6 +11,8 @@ import {
     cancelDispatch,
     startAutoDispatch,
 } from "../watchers/watcher.service.js";
+import { clearMatchDisconnectTimer } from "../watchers/watcher.socket.js";
+import { emitCityStatus } from "../leaderboard/leaderboard.routes.js";
 
 const DEFAULT_FALLBACK_COORDS = { lat: 40.688, lng: -73.968 };
 
@@ -188,15 +190,31 @@ export function registerMatchHandlers(io: Server, socket: AuthedSocket) {
         if (["LIVE", "COMPLETED", "CANCELLED"].includes(match.status)) return;
 
         cancelDispatch(match.id, io);
+        clearMatchDisconnectTimer(match.id);
 
+        const wasStreaming = Boolean(match.stream?.isLive);
         match.status = "CANCELLED";
+        match.stream = {
+            ...match.stream,
+            isLive: false,
+        };
         match.cancelledBy = userId as any;
         await match.save();
+
+        if (wasStreaming) {
+            io.to(`city:${match.city}`)
+                .to("stream:global")
+                .to(`match:${match.id}`)
+                .to(`user:${match.fighterA}`)
+                .to(`user:${match.fighterB}`)
+                .emit("match:stream_status", { matchId: match.id, isLive: false });
+        }
 
         io.to(`user:${match.fighterA}`).emit("match:cancelled", { matchId: match.id });
         io.to(`user:${match.fighterB}`).emit("match:cancelled", { matchId: match.id });
         if (match.watcher) {
             io.to(`user:${match.watcher}`).emit("match:cancelled", { matchId: match.id });
         }
+        await emitCityStatus(io, match.city);
     });
 }

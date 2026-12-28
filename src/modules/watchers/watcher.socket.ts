@@ -40,9 +40,112 @@ function toDossierFighter(user: {
     };
 }
 
+const WATCHER_DISCONNECT_GRACE_MS = 75_000;
+
+// In-memory grace timers keyed by matchId so quick refreshes/Wi-Fi drops don't kill a live bout
+const watcherDisconnectTimers = new Map<string, NodeJS.Timeout>();
+
+export function clearMatchDisconnectTimer(matchId: string) {
+    const existing = watcherDisconnectTimers.get(matchId);
+    if (existing) {
+        clearTimeout(existing);
+        watcherDisconnectTimers.delete(matchId);
+    }
+}
+
+async function clearWatcherDisconnectTimers(watcherId: string) {
+    if (watcherDisconnectTimers.size === 0) return;
+
+    const activeMatches = await Match.find({
+        watcher: watcherId,
+        $or: [{ status: "LIVE" }, { "stream.isLive": true }],
+    }).select("_id");
+
+    for (const match of activeMatches) {
+        clearMatchDisconnectTimer(match.id);
+    }
+}
+
+function scheduleWatcherDisconnectCleanup(
+    io: Server,
+    watcherId: string,
+    fallbackCity: string
+) {
+    void (async () => {
+        const activeMatches = await Match.find({
+            watcher: watcherId,
+            $or: [{ status: "LIVE" }, { "stream.isLive": true }],
+        }).select("_id city");
+
+        if (activeMatches.length === 0) {
+            await emitCityStatus(io, fallbackCity);
+            return;
+        }
+
+        for (const active of activeMatches) {
+            const matchId = active.id;
+            clearMatchDisconnectTimer(matchId);
+
+            const timer = setTimeout(() => {
+                watcherDisconnectTimers.delete(matchId);
+                void (async () => {
+                    try {
+                        const fresh = await Match.findById(matchId);
+                        if (!fresh) return;
+                        if (fresh.watcher?.toString() !== watcherId) return;
+
+                        const stillLive =
+                            fresh.status === "LIVE" || Boolean(fresh.stream?.isLive);
+                        if (!stillLive) return;
+
+                        fresh.stream = {
+                            ...fresh.stream,
+                            isLive: false,
+                        };
+                        fresh.status = "CANCELLED";
+                        fresh.cancelledBy = watcherId as any;
+                        await fresh.save();
+
+                        io.to(`city:${fresh.city}`)
+                            .to("stream:global")
+                            .to(`match:${fresh.id}`)
+                            .to(`user:${fresh.fighterA}`)
+                            .to(`user:${fresh.fighterB}`)
+                            .emit("match:stream_status", {
+                                matchId: fresh.id,
+                                isLive: false,
+                            });
+
+                        io.to(`user:${fresh.fighterA}`).emit("match:cancelled", {
+                            matchId: fresh.id,
+                        });
+                        io.to(`user:${fresh.fighterB}`).emit("match:cancelled", {
+                            matchId: fresh.id,
+                        });
+                        io.to(`user:${watcherId}`).emit("match:cancelled", {
+                            matchId: fresh.id,
+                        });
+
+                        await emitCityStatus(io, fresh.city);
+                    } catch (err) {
+                        console.error(
+                            `[watcher-disconnect-cleanup] Failed for match ${matchId}:`,
+                            err
+                        );
+                    }
+                })();
+            }, WATCHER_DISCONNECT_GRACE_MS);
+
+            watcherDisconnectTimers.set(matchId, timer);
+        }
+
+        await emitCityStatus(io, fallbackCity);
+    })();
+}
+
 /**
- * Clears `stream.isLive` for any active streams owned by a Watcher going off-duty
- * or disconnecting, notifies viewers/fighters, and refreshes city status counts.
+ * Clears `stream.isLive` for any active streams owned by a Watcher explicitly going off-duty,
+ * notifies viewers/fighters, and refreshes city status counts.
  */
 async function stopWatcherActiveStreams(io: Server, watcherId: string, fallbackCity: string) {
     const activeStreams = await Match.find({
@@ -54,6 +157,7 @@ async function stopWatcherActiveStreams(io: Server, watcherId: string, fallbackC
     const affectedCities = new Set<string>([fallbackCity]);
 
     for (const match of activeStreams) {
+        clearMatchDisconnectTimer(match.id);
         affectedCities.add(match.city);
         match.stream = {
             ...match.stream,
@@ -80,6 +184,9 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
 
     const { userId, city } = socket.data;
 
+    // Cancel any pending disconnect grace timers immediately on reconnect
+    void clearWatcherDisconnectTimers(userId);
+
     // 1. Live Watcher GPS heartbeat & presence (`watcher:ping`)
     socket.on("watcher:ping", async (coords: { lat: number; lng: number }) => {
         if (typeof coords?.lat !== "number" || typeof coords?.lng !== "number") return;
@@ -99,6 +206,9 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             socket.emit("watcher:status", { online: false, tier: user.watcherTier });
             return;
         }
+
+        // Watcher is back online — cancel any pending disconnect cleanup timers
+        await clearWatcherDisconnectTimers(userId);
 
         upsertOnlineWatcher({
             userId: user.id,
@@ -397,6 +507,7 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
         }
 
         const watcher = await User.findById(userId).select("callSign");
+        clearMatchDisconnectTimer(match.id);
         match.stream = {
             ...match.stream,
             isLive: false,
@@ -438,6 +549,7 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             if (!match) return;
 
             const wasStreaming = Boolean(match.stream?.isLive);
+            clearMatchDisconnectTimer(match.id);
             match.outcome = outcome;
             match.status = "COMPLETED";
             match.stream = {
@@ -470,8 +582,9 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
         }
     );
 
-    socket.on("disconnect", async () => {
+    socket.on("disconnect", () => {
         removeOnlineWatcher(city, userId);
-        await stopWatcherActiveStreams(io, userId, city);
+        // Grace period (75s) before auto-cancelling live matches & streams on disconnect
+        scheduleWatcherDisconnectCleanup(io, userId, city);
     });
 }

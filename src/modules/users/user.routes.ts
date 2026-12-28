@@ -29,6 +29,92 @@ const watcherApplicationSchema = z.object({
         .refine((v) => v === true, "You must agree to the Fighter vs. Watcher neutrality & safety rules"),
 });
 
+const updateProfileSchema = z
+    .object({
+        heightCm: z
+            .number({ message: "Height must be a valid number" })
+            .finite("Height must be a finite number")
+            .min(120, "Height must be between 120 cm and 250 cm")
+            .max(250, "Height must be between 120 cm and 250 cm")
+            .optional(),
+        weightKg: z
+            .number({ message: "Weight must be a valid number" })
+            .finite("Weight must be a finite number")
+            .min(35, "Weight must be between 35 kg and 200 kg")
+            .max(200, "Weight must be between 35 kg and 200 kg")
+            .optional(),
+        fightingStyle: z
+            .string()
+            .trim()
+            .min(2, "Fighting style must be at least 2 characters")
+            .max(60, "Fighting style must be 60 characters or fewer")
+            .optional(),
+        city: z
+            .string()
+            .trim()
+            .min(2, "City must be at least 2 characters")
+            .max(80, "City must be 80 characters or fewer")
+            .optional(),
+    })
+    .refine(
+        (data) =>
+            data.heightCm !== undefined ||
+            data.weightKg !== undefined ||
+            data.fightingStyle !== undefined ||
+            data.city !== undefined,
+        { message: "Provide at least one profile field to update" }
+    );
+
+function getWeightClass(weightKg?: number): string | null {
+    if (typeof weightKg !== "number" || !Number.isFinite(weightKg)) return null;
+    if (weightKg < 57) return "FLYWEIGHT";
+    if (weightKg < 63) return "FEATHERWEIGHT";
+    if (weightKg < 70) return "LIGHTWEIGHT";
+    if (weightKg < 77) return "WELTERWEIGHT";
+    if (weightKg < 86) return "MIDDLEWEIGHT";
+    if (weightKg < 96) return "LIGHT HEAVYWEIGHT";
+    return "HEAVYWEIGHT";
+}
+
+/**
+ * Update the authenticated user's editable profile fields (heightCm, weightKg, fightingStyle, city).
+ * Never exposes password, realName, or verifiedFaceUrl.
+ */
+router.patch("/me", requireAuth, async (req: AuthRequest, res) => {
+    const parsed = updateProfileSchema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.flatten().fieldErrors });
+        return;
+    }
+
+    const user = await User.findById(req.user!.userId);
+    if (!user) {
+        res.status(404).json({ error: "User not found" });
+        return;
+    }
+
+    const { heightCm, weightKg, fightingStyle, city } = parsed.data;
+    if (user.accountTag === "USER" && (heightCm !== undefined || weightKg !== undefined)) {
+        res.status(403).json({
+            error: "Watch-only USER accounts cannot set Fighter physical stats",
+        });
+        return;
+    }
+
+    if (heightCm !== undefined) user.heightCm = heightCm;
+    if (weightKg !== undefined) user.weightKg = weightKg;
+    if (fightingStyle !== undefined) user.fightingStyle = fightingStyle;
+    if (city !== undefined) user.city = city.toLowerCase().trim();
+
+    await user.save();
+
+    res.json({
+        message: "Profile updated",
+        user,
+        weightClass: getWeightClass(user.weightKg),
+    });
+});
+
 /**
  * Toggle current active view mode (strictly server-enforced by permanent accountTag):
  *  - USER    -> only "USER"

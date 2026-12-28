@@ -2,6 +2,7 @@ import type { Server } from "socket.io";
 import type { AuthedSocket } from "../../socket/socket.js";
 import { User } from "../users/user.model.js";
 import { Match, type MatchOutcome } from "../matches/match.model.js";
+import { emitCityStatus } from "../leaderboard/leaderboard.routes.js";
 import { applyMatchResult } from "./progression.service.js";
 import {
     claimDispatch,
@@ -37,6 +38,40 @@ function toDossierFighter(user: {
         wins: user.wins,
         losses: user.losses,
     };
+}
+
+/**
+ * Clears `stream.isLive` for any active streams owned by a Watcher going off-duty
+ * or disconnecting, notifies viewers/fighters, and refreshes city status counts.
+ */
+async function stopWatcherActiveStreams(io: Server, watcherId: string, fallbackCity: string) {
+    const activeStreams = await Match.find({
+        watcher: watcherId,
+        status: "LIVE",
+        "stream.isLive": true,
+    }).select("_id city fighterA fighterB");
+
+    const affectedCities = new Set<string>([fallbackCity]);
+
+    for (const match of activeStreams) {
+        affectedCities.add(match.city);
+        match.stream = {
+            ...match.stream,
+            isLive: false,
+        };
+        await match.save();
+
+        io.to(`city:${match.city}`)
+            .to("stream:global")
+            .to(`match:${match.id}`)
+            .to(`user:${match.fighterA}`)
+            .to(`user:${match.fighterB}`)
+            .emit("match:stream_status", { matchId: match.id, isLive: false });
+    }
+
+    for (const c of affectedCities) {
+        await emitCityStatus(io, c);
+    }
 }
 
 export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
@@ -79,6 +114,7 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             tier: user.watcherTier,
             coords: { lat: coords.lat, lng: coords.lng },
         });
+        await emitCityStatus(io, user.city);
 
         // Stream live Watcher coordinates ONLY to fighters in matches assigned to this Watcher
         const assignedMatches = await Match.find({
@@ -114,9 +150,11 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
         } else {
             socket.leave(`watchers:${user.city}`);
             removeOnlineWatcher(user.city, userId);
+            await stopWatcherActiveStreams(io, userId, user.city);
         }
 
         socket.emit("watcher:status", { online, tier: user.watcherTier });
+        await emitCityStatus(io, user.city);
     });
 
     // Explicit off-duty event when a Watcher switches activeMode to "USER"
@@ -128,6 +166,7 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             socket.leave(`watchers:${user.city}`);
             removeOnlineWatcher(user.city, userId);
         }
+        await stopWatcherActiveStreams(io, userId, user?.city ?? city);
         socket.emit("watcher:status", { online: false, tier: user?.watcherTier ?? 0 });
     });
 
@@ -237,6 +276,7 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             io.to(`user:${match.fighterA}`).emit("match:locked", payload);
             io.to(`user:${match.fighterB}`).emit("match:locked", payload);
             socket.emit("match:locked", payload);
+            await emitCityStatus(io, match.city);
         }
     );
 
@@ -288,6 +328,7 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             io.to(`user:${match.fighterA}`).emit("match:live", { matchId: match.id });
             io.to(`user:${match.fighterB}`).emit("match:live", { matchId: match.id });
             socket.emit("match:live", { matchId: match.id });
+            await emitCityStatus(io, match.city);
         }
     );
 
@@ -332,6 +373,7 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             .to(`user:${match.fighterA}`)
             .to(`user:${match.fighterB}`)
             .emit("match:stream_status", payload);
+        await emitCityStatus(io, match.city);
     });
 
     // 8. Watcher-ONLY live stream stop
@@ -372,6 +414,7 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             .to(`user:${match.fighterA}`)
             .to(`user:${match.fighterB}`)
             .emit("match:stream_status", payload);
+        await emitCityStatus(io, match.city);
     });
 
     // 9. Submit final match result & reward progression
@@ -423,10 +466,12 @@ export function registerWatcherHandlers(io: Server, socket: AuthedSocket) {
             io.to(`user:${match.fighterA}`).emit("match:completed", payload);
             io.to(`user:${match.fighterB}`).emit("match:completed", payload);
             socket.emit("match:completed", payload);
+            await emitCityStatus(io, match.city);
         }
     );
 
-    socket.on("disconnect", () => {
+    socket.on("disconnect", async () => {
         removeOnlineWatcher(city, userId);
+        await stopWatcherActiveStreams(io, userId, city);
     });
 }

@@ -31,6 +31,7 @@ interface AuthRequestUser {
     accountTag?: "USER" | "FIGHTER" | "WATCHER";
 }
 
+/** Safely extracts a string ID from a raw string, ObjectId, or populated Mongoose document. */
 function extractId(value: unknown): string | null {
     if (!value) return null;
     if (typeof value === "string") {
